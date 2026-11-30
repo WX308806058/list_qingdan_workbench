@@ -45,6 +45,8 @@ STATE = os.path.join(DATA, "state.json")
 RECORDS = os.path.join(DATA, "records.json")
 PROJ_STATUS = os.path.join(DATA, "projects_status.json")
 REMOVED = os.path.join(DATA, "projects_removed.json")
+IGNORED = os.path.join(DATA, "ignored.json")
+IGNORED = os.path.join(DATA, "ignored.json")
 
 KEY_CANDIDATES = [
     os.path.join(CACHE, "wx_keys.json"),
@@ -766,6 +768,10 @@ def build_state(ex: dict) -> dict:
     overrides = read_json(RECORDS, {})
     proj_status = read_json(PROJ_STATUS, {})
     removed = read_json(REMOVED, {})
+    ignored = read_json(IGNORED, {"chats": {}})
+    ig_chats = ignored.get("chats", {})
+    ignored = read_json(IGNORED, {"chats": {}})
+    ig_chats = ignored.get("chats", {})
 
     now = ex.get("at") or int(time.time())
     self_names = ex.get("selfNames") or []
@@ -868,6 +874,18 @@ def build_state(ex: dict) -> dict:
     for r in records:
         if r["project"] not in grouped and r["project"] != "__other__":
             r["project"] = "__other__"
+
+    # 非我对口的会话：整段退出（不产待办、不计统计、无待回标记），可恢复
+    if ig_chats:
+        grouped = {k: [c for c in v if c.get("name") not in ig_chats]
+                   for k, v in grouped.items()}
+        records = [r for r in records if r.get("chat") not in ig_chats]
+
+    # 非我对口的会话：整段退出（不产待办、不计统计、无待回标记），可恢复
+    if ig_chats:
+        grouped = {k: [c for c in v if c.get("name") not in ig_chats]
+                   for k, v in grouped.items()}
+        records = [r for r in records if r.get("chat") not in ig_chats]
 
     # ---- 项目聚合 ----
     out_projects = []
@@ -1036,6 +1054,12 @@ def build_state(ex: dict) -> dict:
             {"id": k, "name": v.get("name") or k, "at": v.get("at", "")}
             for k, v in removed.items()
         ],
+        "ignoredChats": [
+            {"name": v.get("name") or k, "username": v.get("username", ""),
+             "project": v.get("project", ""), "at": v.get("at", "")}
+            for k, v in sorted(ig_chats.items(),
+                               key=lambda kv: kv[1].get("at", ""), reverse=True)
+        ],
     }
     write_json(STATE, state)
     return state
@@ -1118,6 +1142,26 @@ def restore_project(project_id: str) -> dict:
     data = read_json(REMOVED, {})
     data.pop(project_id, None)
     write_json(REMOVED, data)
+    return data
+
+
+def ignore_chat(name: str, username: str = "", project: str = "") -> dict:
+    """把一个会话标记为「非我对口」：不再产生待办/待回/统计，数据保留可恢复。"""
+    data = read_json(IGNORED, {"chats": {}})
+    data.setdefault("chats", {})[name] = {
+        "name": name,
+        "username": username or "",
+        "project": project or "",
+        "at": dt.datetime.now().strftime("%m-%d %H:%M"),
+    }
+    write_json(IGNORED, data)
+    return data
+
+
+def restore_chat(name: str) -> dict:
+    data = read_json(IGNORED, {"chats": {}})
+    data.get("chats", {}).pop(name, None)
+    write_json(IGNORED, data)
     return data
 
 

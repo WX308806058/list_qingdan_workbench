@@ -298,6 +298,7 @@ function ingest(st) {
   D.projects = [];
   D.chatIndex = new Map();
   D.hidden = Array.isArray(st && st.hiddenProjects) ? st.hiddenProjects : [];
+  D.ignoredChats = Array.isArray(st && st.ignoredChats) ? st.ignoredChats : [];
   const verEl = document.getElementById('appVer');
   if (verEl) verEl.textContent = st.appVersion ? 'v' + st.appVersion : '';
 
@@ -529,7 +530,22 @@ function renderNav() {
         <span class="nav-restore" data-restore="${esc(h.id)}" role="button" tabindex="-1">恢复</span>
       </div></li>`).join('') : ''}` : '';
 
-  $('projectList').innerHTML = projHtml + hiddenHtml;
+  // 已忽略会话：识别为「客户 ↔ 别人」的对话，整段退出统计
+  const ig = D.ignoredChats || [];
+  const ignoredHtml = ig.length ? `
+      <li><button class="nav-hd" type="button" data-ignored-toggle
+                  title="这些会话不再产生待办与待回，可随时恢复">
+        <span class="nav-txt">已忽略会话</span>
+        <span class="nav-num">${ig.length}</span>
+        <span class="nw-caret" aria-hidden="true">${S.showHidden ? '▾' : '▸'}</span>
+      </button></li>
+      ${S.showHidden ? ig.map(h => `
+      <li><div class="nav-item nav-item-hidden" title="${esc(h.name)} · 忽略于 ${esc(h.at || '')}">
+        <span class="nav-txt">${esc(h.name)}</span>
+        <span class="nav-restore" data-restore-chat="${esc(h.name)}" role="button" tabindex="-1">恢复</span>
+      </div></li>`).join('') : ''}` : '';
+
+  $('projectList').innerHTML = projHtml + hiddenHtml + ignoredHtml;
 
   const st = S.state || {};
   const warns = Array.isArray(st.warnings) ? st.warnings : [];
@@ -1236,6 +1252,7 @@ function renderDetail() {
       <button class="btn sm" type="button" data-detail="plus3">+3 天</button>
       <button class="btn sm" type="button" data-detail="locate">定位到会话</button>
       ${rec.source === 'manual' ? '<button class="btn sm" type="button" data-detail="edit">编辑</button>' : ''}
+      ${(rec.source === 'auto' && rec.chatName) ? '<button class="btn sm" type="button" data-detail="ignore-chat" title="该会话不再产生待办与待回标记（数据保留，可在左栏底部恢复）">此会话非我对口</button>' : ''}
     </div>
 
     <div class="d-sec-title">元信息</div>
@@ -2286,7 +2303,17 @@ function bind() {
       } catch (err) { toast(err.message || String(err), true); }
       return;
     }
-    if (e.target.closest('[data-hidden-toggle]')) { S.showHidden = !S.showHidden; renderNav(); return; }
+    if (e.target.closest('[data-hidden-toggle]') || e.target.closest('[data-ignored-toggle]')) { S.showHidden = !S.showHidden; renderNav(); return; }
+    const rc = e.target.closest('[data-restore-chat]');
+    if (rc) {
+      try {
+        const st = await post('/api/chat/ignore', { name: rc.dataset.restoreChat, ignored: false });
+        ingest(st);
+        renderAll();
+        toast('已恢复该会话');
+      } catch (err) { toast(err.message || String(err), true); }
+      return;
+    }
     const b = e.target.closest('[data-project]');
     if (b) setProject(b.dataset.project);
   });
@@ -2413,6 +2440,15 @@ function bind() {
       } else {
         toast('该记录没有关联会话', true);
       }
+    }
+    else if (kind === 'ignore-chat') {
+      const name = rec.chatName;
+      const who = rec.owner && rec.owner !== '我' ? rec.owner : '对方';
+      if (!confirm('把会话「' + name + '」标记为非我对口？\n' +
+                   '它将不再产生任何待办与待回标记（数据保留），\n可在左栏底部「已忽略会话」里一键恢复。')) return;
+      post('/api/chat/ignore', { name: name, username: rec.chatUsername || '', project: rec.project, ignored: true })
+        .then(st => { ingest(st); renderAll(); toast('已忽略「' + name + '」'); })
+        .catch(err => toast(err.message || String(err), true));
     }
   });
 

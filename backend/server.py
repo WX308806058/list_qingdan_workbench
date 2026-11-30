@@ -398,6 +398,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._err(400, str(e))
             return
 
+        if p == "/api/chat/ignore":
+            # 会话级忽略：非我对口的对话不再产生待办/待回（数据保留，可恢复）
+            try:
+                body = json.loads(raw or b"{}")
+                name = body["name"]
+                if body.get("ignored", True):
+                    pipeline.ignore_chat(name, body.get("username", ""),
+                                         body.get("project", ""))
+                else:
+                    pipeline.restore_chat(name)
+                self._json(self._snap())
+            except Exception as e:
+                self._err(400, str(e))
+            return
+
         if p == "/api/httplog/clear":
             with _HTTPLOG_LOCK:
                 HTTP_LOG.clear()
