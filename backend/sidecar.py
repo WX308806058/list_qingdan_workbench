@@ -87,6 +87,9 @@ def patch_pipeline(home: str, projects_json: str):
     pipeline.RECORDS = os.path.join(data, "records.json")
     pipeline.PROJ_STATUS = os.path.join(data, "projects_status.json")
     pipeline.REMOVED = os.path.join(data, "projects_removed.json")
+    # 忽略会话表也要跟着走：模块级常量是按安装目录算的，
+    # 不重定向的话会写进安装目录，每次升级被覆盖丢掉
+    pipeline.IGNORED = os.path.join(data, "ignored.json")
 
     # 只丢掉「旧缓存目录里的那份」，保留 .workbuddy 等外部备用密钥位置
     pipeline.KEY_CANDIDATES = [os.path.join(cache, "wx_keys.json")] + [

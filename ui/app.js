@@ -229,10 +229,16 @@ function makeRecord(raw, proj, chatIndex, firstChat, fallbackStatus) {
   // 待回：会话里对方最后发言（欠一个回复），且该记录来自会话抽取。
   // 人工记录是「我自己排的待办」，不按会话热度算待回，避免整列表都被标成待回。
   let pending = false;
-  if (status === 'open' && chatObj && String(raw.source || '') === 'auto') {
-    const mine = Number(chatObj.lastFromMe || 0);
-    const theirs = Number(chatObj.lastFromThem || 0);
-    pending = theirs > mine;
+  if (status === 'open' && String(raw.source || '') === 'auto') {
+    if (typeof raw.pendingReply === 'boolean') {
+      // 服务端判定：群聊只认 @我 / 紧邻有我参与的消息，且我在这条之后还没发言。
+      // 旧的「对方最后发言就算待回」会把群里别人之间的对话全标成待回。
+      pending = raw.pendingReply;
+    } else if (chatObj) {
+      const mine = Number(chatObj.lastFromMe || 0);
+      const theirs = Number(chatObj.lastFromThem || 0);
+      pending = theirs > mine;
+    }
   }
 
   const rec = {

@@ -46,7 +46,6 @@ RECORDS = os.path.join(DATA, "records.json")
 PROJ_STATUS = os.path.join(DATA, "projects_status.json")
 REMOVED = os.path.join(DATA, "projects_removed.json")
 IGNORED = os.path.join(DATA, "ignored.json")
-IGNORED = os.path.join(DATA, "ignored.json")
 
 KEY_CANDIDATES = [
     os.path.join(CACHE, "wx_keys.json"),
@@ -408,6 +407,18 @@ RE_DONE = re.compile(
 RE_NOISE = re.compile(r"^\[(图片|表情|语音|视频|位置|通话|系统|名片|文件)\]")
 RE_QUOTE = re.compile(r"^(wxid_[\w]+|[a-zA-Z0-9_\-]{6,}):\s*")
 
+# 收尾客套：对方拿这类话结束对话（OK / 好的 / 收到 / 谢谢…），不欠我回复
+RE_CLOSING = re.compile(
+    r"^\s*(好(的|了|嘞|滴|啊|呀)?|ok|okay|嗯+|哦+|收到|谢了|谢谢|感谢|辛苦了|"
+    r"是的|对[的啊呀]?|行|可以(了|的|啊|呀)?|没问题|没事|不着急)[。.!！~～\s]*$",
+    re.IGNORECASE,
+)
+
+
+def is_closing(text: str) -> bool:
+    """这句话是不是收尾客套。"""
+    return bool(text) and bool(RE_CLOSING.match(text.strip()))
+
 
 def strip_quote(text: str) -> str:
     """引用回复的正文形如「wxid_xxx: 原文\\n新内容」，剥掉引用头。"""
@@ -631,7 +642,9 @@ def extract(progress=None) -> dict:
             seen_sh.append(sh)
             auto.append({"text": body[:150] + ("…" if len(body) > 150 else ""),
                          "who": it["who"], "ts": it["ts"]})
-            if len(auto) >= 8:
+            # 每会话候选放宽到 40 条：群聊里真正 @我 的那句话可能被后来的闲聊挤出前 8，
+            # 筛选（@我 / 紧邻参与）放到 build_state 里做，那里才拿得到我的昵称写法
+            if len(auto) >= 40:
                 break
 
         chats_out.append({
@@ -756,6 +769,25 @@ def mentions_me(text: str, names) -> bool:
     return False
 
 
+def group_concerns_me(a: dict, items: list, names) -> bool:
+    """群聊里的一条消息算不算「我的事」。
+
+    规则：@我，或紧邻的前后一句是我说的。我自己说的不算待办，
+    其余（别人之间自说自话的）一律不进待办。
+    """
+    if a.get("who") == "我":
+        return False
+    if mentions_me(a.get("text", ""), names):
+        return True
+    idx = next((i for i, it in enumerate(items)
+                if it.get("ts") == a.get("ts") and it.get("who") == a.get("who")), None)
+    if idx is None:
+        return False
+    before = items[idx - 1] if idx > 0 else None
+    after = items[idx + 1] if idx + 1 < len(items) else None
+    return bool((before and before.get("who") == "我") or (after and after.get("who") == "我"))
+
+
 def _rid(prefix: str, *parts: str) -> str:
     return prefix + hashlib.md5("\x1f".join(parts).encode("utf-8")).hexdigest()[:10]
 
@@ -768,8 +800,6 @@ def build_state(ex: dict) -> dict:
     overrides = read_json(RECORDS, {})
     proj_status = read_json(PROJ_STATUS, {})
     removed = read_json(REMOVED, {})
-    ignored = read_json(IGNORED, {"chats": {}})
-    ig_chats = ignored.get("chats", {})
     ignored = read_json(IGNORED, {"chats": {}})
     ig_chats = ignored.get("chats", {})
 
@@ -817,12 +847,30 @@ def build_state(ex: dict) -> dict:
         curated = {_norm(it["text"]) for it in p.get("open", [])}
         picked, seen = [], set()
         for ch in chats:
+            is_group = ch["username"].endswith("@chatroom")
+            items = ch.get("items") or []
+            last_me = max((i["ts"] for i in items if i.get("who") == "我"), default=0)
+            last_them = max((i["ts"] for i in items if i.get("who") != "我"), default=0)
             for a in ch.get("auto", []):
+                # 群聊：只认 @我 的、或紧邻前后一句有我发言的；别人之间的对话不进待办
+                if is_group and not group_concerns_me(a, items, self_names):
+                    continue
                 k = _norm(a["text"])
                 if k in curated or k in seen:
                     continue
                 seen.add(k)
-                picked.append({"text": a["text"], "who": a["who"], "ts": a["ts"], "chat": ch["name"]})
+                # 待回：群聊 = 被 @ 我、且我在这条之后还没在群里发言。
+                #       仅靠「紧邻参与」进来的不标待回——那是我参与过的上下文，不是点名找我。
+                #       私聊 = 对方最后发言
+                if is_group:
+                    pending = mentions_me(a.get("text", ""), self_names) and a["ts"] > last_me
+                else:
+                    # 私聊：对方最后发言才算欠回复，且最后那句不能是收尾客套（OK / 好的 / 收到…）
+                    last_them_text = next((i["text"] for i in reversed(items)
+                                           if i.get("who") != "我"), "")
+                    pending = last_them > last_me and not is_closing(last_them_text)
+                picked.append({"text": a["text"], "who": a["who"], "ts": a["ts"],
+                               "chat": ch["name"], "pending": pending})
         picked.sort(key=lambda x: -x["ts"])
         for a in picked[:8]:
             records.append({
@@ -837,6 +885,7 @@ def build_state(ex: dict) -> dict:
                 "ts": a["ts"],
                 "who": a["who"],
                 "chat": a["chat"],
+                "pendingReply": a["pending"],
             })
 
     # ---- 应用人工覆盖（改派 / 完成）----
@@ -874,12 +923,6 @@ def build_state(ex: dict) -> dict:
     for r in records:
         if r["project"] not in grouped and r["project"] != "__other__":
             r["project"] = "__other__"
-
-    # 非我对口的会话：整段退出（不产待办、不计统计、无待回标记），可恢复
-    if ig_chats:
-        grouped = {k: [c for c in v if c.get("name") not in ig_chats]
-                   for k, v in grouped.items()}
-        records = [r for r in records if r.get("chat") not in ig_chats]
 
     # 非我对口的会话：整段退出（不产待办、不计统计、无待回标记），可恢复
     if ig_chats:
@@ -930,7 +973,9 @@ def build_state(ex: dict) -> dict:
             else:
                 last_need = last_them
 
-            if last_need and last_need > last_me:
+            last_need_text = next((i["text"] for i in reversed(ch["items"])
+                                   if i["ts"] == last_need and i["who"] != "我"), "")
+            if last_need and last_need > last_me and not is_closing(last_need_text):
                 gap = (now - last_need) / 86400
                 if gap >= 1:
                     pending_reply += 1
